@@ -50,6 +50,9 @@ class MockMCPServer:
         self.post_mode: str = "body"  # "body" or "sse"
         self.post_delay: float = 0
         self.sse_queue: queue.Queue = queue.Queue()
+        self.drop_stream = threading.Event()  # close the SSE stream when set
+        self.drop_on_post = False  # accept a POST, then drop the stream
+        self.get_headers = None
 
     def start(self) -> int:
         parent = self
@@ -61,6 +64,7 @@ class MockMCPServer:
             def do_GET(self):
                 if self.path == "/mcp/sse":
                     parent._session_counter += 1
+                    parent.get_headers = self.headers
                     session_id = f"test-session-{parent._session_counter}"
 
                     self.send_response(200)
@@ -77,7 +81,7 @@ class MockMCPServer:
 
                     # Keep connection open; also check for queued SSE messages
                     try:
-                        while True:
+                        while not parent.drop_stream.is_set():
                             try:
                                 msg = parent.sse_queue.get(timeout=0.1)
                                 data = json.dumps(msg)
@@ -87,6 +91,8 @@ class MockMCPServer:
                                 pass
                     except (BrokenPipeError, ConnectionResetError, OSError):
                         pass
+                    # The keep-alive header above would otherwise hold the socket open
+                    self.close_connection = True
                 else:
                     self.send_response(404)
                     self.end_headers()
@@ -161,7 +167,10 @@ class MockMCPServer:
                         # Standard MCP SSE: accept with 202, deliver via SSE
                         self.send_response(202)
                         self.end_headers()
-                        parent.sse_queue.put(response)
+                        if parent.drop_on_post:
+                            parent.drop_stream.set()
+                        else:
+                            parent.sse_queue.put(response)
                     else:
                         self.send_response(200)
                         self.send_header("Content-Type", "application/json")
@@ -287,6 +296,10 @@ class TestReadSSEEvent(unittest.TestCase):
         stream = self._stream("event: message\ndata: line1\ndata: line2\n\n")
         result = mcp_sse_proxy.read_sse_event(stream)
         self.assertEqual(result, ("message", "line1\nline2"))
+
+    def test_space_after_colon_is_optional(self):
+        stream = self._stream("event:endpoint\ndata:/m\n\n")
+        self.assertEqual(mcp_sse_proxy.read_sse_event(stream), ("endpoint", "/m"))
 
     def test_ignores_comments(self):
         stream = self._stream(": keepalive\nevent: message\ndata: test\n\n")
@@ -546,7 +559,7 @@ class TestFix2_NoCurlMaxTime(unittest.TestCase):
 
         try:
             try:
-                cmdlines = _get_curl_cmdlines()
+                cmdlines = [c for c in _get_curl_cmdlines() if self.url in c]
             except RuntimeError as exc:
                 self.fail(str(exc))
 
@@ -919,7 +932,7 @@ class TestFix6_AuthHeadersNotInPS(unittest.TestCase):
 
         try:
             try:
-                cmdlines = _get_curl_cmdlines()
+                cmdlines = [c for c in _get_curl_cmdlines() if self.url in c]
             except RuntimeError as exc:
                 self.fail(str(exc))
 
@@ -935,6 +948,69 @@ class TestFix6_AuthHeadersNotInPS(unittest.TestCase):
         finally:
             proc.kill()
             proc.communicate(timeout=3)
+
+
+class TestShutdown(unittest.TestCase):
+    """Regression: pending replies, signals and a dropped SSE stream."""
+
+    REQUEST = b'{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}\n'
+
+    def setUp(self):
+        self.server = MockMCPServer()
+        self.server.post_mode = "sse"
+        self.addCleanup(self.server.stop)
+        self.server.start()
+
+    def _start(self, *args):
+        script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mcp_sse_proxy.py")
+        proc = subprocess.Popen(
+            [sys.executable, script, "--url", f"http://127.0.0.1:{self.server.port}/mcp/sse", *args],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        self.addCleanup(self._stop, proc)
+        return proc
+
+    @staticmethod
+    def _stop(proc):
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            pipe.close()
+
+    def _wait_connected(self, proc):
+        while b"connected" not in (line := proc.stderr.readline()):
+            self.assertTrue(line, "proxy exited before connecting")
+
+    def test_sse_reply_delivered_exactly_once_after_stdin_closes(self):
+        out, _ = self._start().communicate(self.REQUEST, timeout=15)
+        replies = [json.loads(line) for line in out.splitlines()]
+        self.assertEqual([r["id"] for r in replies], [1])
+        self.assertIn("result", replies[0])
+
+    def test_sigterm_stops_idle_proxy(self):
+        proc = self._start()
+        self._wait_connected(proc)
+        proc.send_signal(signal.SIGTERM)
+        self.assertEqual(proc.wait(timeout=5), 0)
+
+    def test_exits_when_stream_drops(self):
+        self.server.drop_stream.set()
+        proc = self._start()
+        self.assertEqual(proc.wait(timeout=10), 1)
+
+    def test_pending_request_gets_error_when_stream_drops(self):
+        self.server.drop_on_post = True
+        out, _ = self._start().communicate(self.REQUEST, timeout=15)
+        replies = [json.loads(line) for line in out.splitlines()]
+        self.assertEqual([r["id"] for r in replies], [1])
+        self.assertIn("error", replies[0])
+
+    def test_header_with_quotes_and_backslash(self):
+        value = 'a"b\\c'
+        proc = self._start("--header", f"X-Test:{value}")
+        self._wait_connected(proc)
+        self.assertEqual(self.server.get_headers["X-Test"], value)
 
 
 if __name__ == "__main__":

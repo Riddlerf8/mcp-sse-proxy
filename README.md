@@ -113,10 +113,9 @@ export MCP_SSE_TIMEOUT=60
 
 1. Opens an SSE connection (GET) to the server's SSE endpoint.
 2. Reads the first SSE event, which must be `event: endpoint` with the POST URL as data.
-3. Skips any premature server notifications (some servers send `initialized` before the client does).
-4. Starts a background thread to relay server-initiated SSE notifications to stdout.
-5. Reads JSON-RPC messages from stdin, POSTs them to the server, and writes JSON response bodies to stdout (responses arriving via SSE are forwarded by step 4).
-6. On stdin EOF or SIGINT/SIGTERM, closes the connection cleanly.
+3. Starts a background thread to relay server-initiated SSE notifications to stdout.
+4. Reads JSON-RPC messages from stdin, POSTs them to the server, and writes JSON response bodies to stdout (responses arriving via SSE are forwarded by step 3).
+5. On stdin EOF, waits up to `--timeout` seconds for replies still due over SSE, then exits. SIGINT/SIGTERM exit immediately.
 
 ## Limitations
 
