@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.backends._legacy:_Backend"
+
+[project]
+name = "mcp-sse-proxy"
+version = "0.1.0"
+description = "Bridge stdio-based MCP clients to SSE-based MCP servers"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [
+    { name = "Sepehr Abolhasan" },
+]
+keywords = ["mcp", "model-context-protocol", "sse", "proxy", "stdio"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries",
+    "Topic :: System :: Networking",
+]
+
+[project.urls]
+Repository = "https://github.com/Riddlerf8/mcp-sse-proxy"
+Issues = "https://github.com/Riddlerf8/mcp-sse-proxy/issues"
+
+[project.scripts]
+mcp-sse-proxy = "mcp_sse_proxy:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
